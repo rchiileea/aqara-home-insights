@@ -59,7 +59,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         }
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-                async with session.post(f"{self.endpoint}/v2.0/api/open/router", headers=headers, json=payload) as resp:
+                async with session.post(f"{self.endpoint}/v3.0/open/api", headers=headers, json=payload) as resp:
                     if resp.status != 200:
                         raise UpdateFailed(f"Aqara API returned HTTP {resp.status}")
                     raw = await resp.json()

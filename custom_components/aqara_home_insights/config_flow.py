@@ -81,7 +81,7 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
                 try:
                     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-                        async with session.post(f"{endpoint}/v2.0/api/open/router", headers=headers, json=body) as resp:
+                        async with session.post(f"{endpoint}/v3.0/open/api", headers=headers, json=body) as resp:
                             if resp.status >= 500:
                                 errors["base"] = "cannot_connect"
                 except Exception:
@@ -105,11 +105,13 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
-                vol.Required(CONF_REGION, default="eu"): vol.In(
+                vol.Required(CONF_REGION, default="ger"): vol.In(
                     {
-                        "eu": "Europe (open-eu.aqara.com)",
+                        "ger": "Europe (open-ger.aqara.com)",
                         "usa": "North America (open-usa.aqara.com)",
                         "sg": "Singapore (open-sg.aqara.com)",
+                        "kr": "South Korea (open-kr.aqara.com)",
+                        "ru": "Russia (open-ru.aqara.com)",
                         "cn": "China Mainland (open-cn.aqara.com)",
                     }
                 ),
