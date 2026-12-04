@@ -141,7 +141,8 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                         intent="config.auth.getAuthCode",
                         data={"account": account, "accountType": 0},
                     )
-                except Exception:
+                except Exception as err:
+                    _LOGGER.error("Aqara getAuthCode connection error: %s", err)
                     errors["base"] = "cannot_connect"
                 else:
                     if str(raw.get("code")) == "0":
@@ -154,6 +155,12 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                             CONF_REFRESH_TOKEN: refresh_token,
                         }
                         return await self.async_step_auth_code()
+                    _LOGGER.error(
+                        "Aqara getAuthCode failed (code=%s, message=%s): %s",
+                        raw.get("code"),
+                        raw.get("message"),
+                        raw,
+                    )
                     errors["base"] = "auth_code_failed"
 
         schema = vol.Schema(
@@ -211,7 +218,8 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                         "authCode": auth_code,
                     },
                 )
-            except Exception:
+            except Exception as err:
+                _LOGGER.error("Aqara getToken connection error: %s", err)
                 errors["base"] = "cannot_connect"
             else:
                 result = raw.get("result") or {}
@@ -236,6 +244,12 @@ class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
                             CONF_EXPIRES_IN: expires_in,
                         },
                     )
+                _LOGGER.error(
+                    "Aqara getToken failed (code=%s, message=%s): %s",
+                    raw.get("code"),
+                    raw.get("message"),
+                    raw,
+                )
                 errors["base"] = "token_failed"
 
         return self.async_show_form(

@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect Aqara Developer Project (v0.03)",
-        "description": "Need setup steps? See the [Aqara Developer Portal]({portal_url}), [Open API Docs]({docs_url}), or [Setup Guide]({readme_url}).\n\nEnter your **App ID**, **Key ID**, **App Key**, and **Aqara Account** (email or phone) to send a verification code, or paste an existing **Access Token** to connect right away.",
+        "title": "Connect Aqara Developer Project (v0.04)",
+        "description": "Need setup steps? See the [Aqara Developer Portal]({portal_url}), [Open API Docs]({docs_url}), or [Setup Guide]({readme_url}).\n\nEnter your **App ID**, **Key ID**, **App Key** (from Key management), and **Aqara Account** (email or phone), then click **Submit** to request a verification code—or paste an existing **Access Token** to connect right away.",
         "data": {
           "region": "Aqara API Region",
           "app_id": "App ID",
@@ -25,7 +25,7 @@
     "error": {
       "missing_credentials": "Enter App ID, Key ID, and App Key from your Aqara developer project.",
       "missing_account_or_token": "Enter your Aqara account email/phone to request a code, or enter an Access Token.",
-      "auth_code_failed": "Failed to send verification code. Check your account, region, and project permissions.",
+      "auth_code_failed": "Failed to send verification code. Check Home Assistant logs for Aqara's error code, account, region, and Key management App Key.",
       "token_failed": "Failed to exchange verification code for token. Check the code and try again.",
       "cannot_connect": "Could not reach the selected Aqara API endpoint. Check your region and network."
     },
