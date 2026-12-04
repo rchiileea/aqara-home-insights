@@ -43,19 +43,22 @@ def build_aqara_headers(
     timestamp_ms = str(int(time.time() * 1000))
     nonce = str(uuid.uuid4())
     sign_payload = (
-        f"Accesstoken={access_token}&Appid={app_id}"
-        f"&Keyid={key_id}&Nonce={nonce}&Time={timestamp_ms}{app_key}"
+        f"Appid={app_id}&Keyid={key_id}&Nonce={nonce}&Time={timestamp_ms}{app_key}"
     )
-    sign = hashlib.md5(sign_payload.encode("utf-8")).hexdigest().lower()
-    return {
+    if access_token:
+        sign_payload = f"Accesstoken={access_token}&{sign_payload}"
+    sign = hashlib.md5(sign_payload.lower().encode("utf-8")).hexdigest()
+    headers = {
         "Content-Type": "application/json",
         "Appid": app_id,
         "Keyid": key_id,
         "Nonce": nonce,
         "Time": timestamp_ms,
         "Sign": sign,
-        "Accesstoken": access_token,
     }
+    if access_token:
+        headers["Accesstoken"] = access_token
+    return headers
 
 
 async def post_aqara_api(
