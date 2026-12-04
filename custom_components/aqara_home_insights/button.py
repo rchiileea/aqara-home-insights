@@ -48,13 +48,13 @@ class AqaraUnlockButton(CoordinatorEntity[AqaraHomeCoordinator], ButtonEntity):
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_unlock_button"
-        via_device = (DOMAIN, device["parent_did"]) if device.get("parent_did") else None
+        via_device_id = (DOMAIN, device["parent_did"]) if device.get("parent_did") else None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._did)},
             name=device["name"],
             manufacturer="Aqara",
             model=device["model"],
-            via_device=via_device,
+            via_device_id=via_device_id,
         )
 
     def _current_device(self) -> dict[str, Any]:
@@ -65,14 +65,20 @@ class AqaraUnlockButton(CoordinatorEntity[AqaraHomeCoordinator], ButtonEntity):
         return {}
 
     async def async_press(self) -> None:
-        """Send write.resource.device for unlock."""
+        """Send write.resource.device using Aqara's documented list payload."""
         dev = self._current_device()
         res_id = dev.get("unlock_resource_id") or "unlock"
-        payload = {
-            "did": self._did,
-            "resourceId": res_id,
-            "value": "0",
-        }
+        payload = [
+            {
+                "subjectId": self._did,
+                "resources": [
+                    {
+                        "resourceId": res_id,
+                        "value": "0",
+                    }
+                ],
+            }
+        ]
         _LOGGER.info("Sending unlock via write.resource.device: %s", payload)
         await self.coordinator.async_send_command(
             intent="write.resource.device",

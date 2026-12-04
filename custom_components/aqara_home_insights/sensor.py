@@ -20,8 +20,10 @@ def _slug_key(key: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", key.strip().lower()).strip("_") or "resource"
 
 
-def _human_resource_name(key: str) -> str:
+def _human_resource_name(key: str, resource_names: dict[str, str] | None = None) -> str:
     """Format a resource identifier into a readable Home Assistant sensor name."""
+    if resource_names and resource_names.get(key):
+        return str(resource_names[key])
     tail = key.split(".")[-1] if "." in key else key
     words = re.sub(r"([a-z])([A-Z])", r"\1 \2", tail).replace("_", " ").split()
     return " ".join(w.capitalize() for w in words) if words else key
@@ -30,7 +32,11 @@ def _human_resource_name(key: str) -> str:
 def _resource_meta(key: str, val: Any) -> tuple[str, str | None, SensorStateClass | None]:
     """Infer icon, unit of measurement, and state class for a resource key."""
     low = key.lower()
-    if "battery" in low or low.endswith(".0.1.85") or ("power" in low and "watt" not in low and "consumption" not in low):
+    if (
+        "battery" in low
+        or low.endswith(".0.1.85")
+        or ("power" in low and "watt" not in low and "consumption" not in low)
+    ):
         if isinstance(val, (int, float)) and 0 <= val <= 100:
             return "mdi:battery", "%", SensorStateClass.MEASUREMENT
     if "temp" in low:
@@ -75,6 +81,10 @@ async def async_setup_entry(
             entities.append(AqaraContactStateSensor(coordinator, entry, dev))
         if dev.get("lock_state") is not None:
             entities.append(AqaraLockStateSensor(coordinator, entry, dev))
+        if dev.get("power_state") is not None:
+            entities.append(AqaraPowerStateSensor(coordinator, entry, dev))
+        if dev.get("color_value") is not None:
+            entities.append(AqaraColorSensor(coordinator, entry, dev))
         for res_key, res_val in (dev.get("resources") or {}).items():
             if _normalize_scalar(res_val) is not None:
                 entities.append(
@@ -97,13 +107,13 @@ def _hub_device_info(entry: ConfigEntry) -> DeviceInfo:
 
 def _device_info(dev: dict[str, Any]) -> DeviceInfo:
     """DeviceInfo for an individual Aqara hub or child device."""
-    via_device = (DOMAIN, dev["parent_did"]) if dev.get("parent_did") else None
+    via_device_id = (DOMAIN, dev["parent_did"]) if dev.get("parent_did") else None
     return DeviceInfo(
         identifiers={(DOMAIN, dev["did"])},
         name=dev["name"],
         manufacturer="Aqara",
         model=dev["model"],
-        via_device=via_device,
+        via_device_id=via_device_id,
     )
 
 
@@ -252,6 +262,8 @@ class AqaraDeviceStatusSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnt
             "parent_did": dev.get("parent_did"),
             "contact_state": dev.get("contact_state"),
             "lock_state": dev.get("lock_state"),
+            "power_state": dev.get("power_state"),
+            "color_value": dev.get("color_value"),
             "unlock_resource_id": dev.get("unlock_resource_id"),
             "resources": dev.get("resources", {}),
             "raw": dev.get("raw", {}),
@@ -311,6 +323,62 @@ class AqaraLockStateSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity
         for d in (self.coordinator.data or {}).get("devices", []):
             if d.get("did") == self._did:
                 return d.get("lock_state")
+        return None
+
+
+class AqaraPowerStateSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity):
+    """Displays 'on' or 'off' for Aqara switch/plug/light devices."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Power State"
+    _attr_icon = "mdi:power"
+
+    def __init__(
+        self,
+        coordinator: AqaraHomeCoordinator,
+        entry: ConfigEntry,
+        device: dict[str, Any],
+    ) -> None:
+        """Initialize sensor."""
+        super().__init__(coordinator)
+        self._did = device["did"]
+        self._attr_unique_id = f"{self._did}_power_state"
+        self._attr_device_info = _device_info(device)
+
+    @property
+    def native_value(self) -> str | None:
+        """Return 'on' or 'off'."""
+        for d in (self.coordinator.data or {}).get("devices", []):
+            if d.get("did") == self._did:
+                return d.get("power_state")
+        return None
+
+
+class AqaraColorSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity):
+    """Displays color value for Aqara color light devices."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Color"
+    _attr_icon = "mdi:palette"
+
+    def __init__(
+        self,
+        coordinator: AqaraHomeCoordinator,
+        entry: ConfigEntry,
+        device: dict[str, Any],
+    ) -> None:
+        """Initialize sensor."""
+        super().__init__(coordinator)
+        self._did = device["did"]
+        self._attr_unique_id = f"{self._did}_color"
+        self._attr_device_info = _device_info(device)
+
+    @property
+    def native_value(self) -> str | None:
+        """Return color value."""
+        for d in (self.coordinator.data or {}).get("devices", []):
+            if d.get("did") == self._did:
+                return d.get("color_value")
         return None
 
 
@@ -386,9 +454,12 @@ class AqaraDeviceResourceSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorE
         super().__init__(coordinator)
         self._did = device["did"]
         self._resource_key = resource_key
+        rnames = device.get("resource_names") or {}
         initial_val = (device.get("resources") or {}).get(resource_key)
-        icon, unit, state_class = _resource_meta(resource_key, initial_val)
-        self._attr_name = _human_resource_name(resource_key)
+        icon, unit, state_class = _resource_meta(
+            f"{resource_key} {rnames.get(resource_key, '')}", initial_val
+        )
+        self._attr_name = _human_resource_name(resource_key, rnames)
         self._attr_unique_id = f"{self._did}_res_{_slug_key(resource_key)}"
         self._attr_icon = icon
         self._attr_native_unit_of_measurement = unit

@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect Aqara Developer Project (v0.07)",
+        "title": "Connect Aqara Developer Project (v0.09)",
         "description": "Need setup steps? See the [Aqara Developer Portal]({portal_url}), [Open API Docs]({docs_url}), or [Setup Guide]({readme_url}).\n\nEnter your **App ID**, **Key ID**, **App Key** (from Key management), and **Aqara Account** (email or phone), then click **Submit** to request a verification code—or paste an existing **Access Token** to connect right away.",
         "data": {
           "region": "Aqara API Region",

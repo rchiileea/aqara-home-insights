@@ -1,7 +1,7 @@
 """Constants for Aqara Home Insights."""
 
 DOMAIN = "aqara_home_insights"
-VERSION = "0.07"
+VERSION = "0.09"
 
 CONF_APP_ID = "app_id"
 CONF_KEY_ID = "key_id"
@@ -26,5 +26,5 @@ REGION_ENDPOINTS: dict[str, str] = {
 }
 
 DEV_PORTAL_URL = "https://developer.aqara.com/"
-API_DOCS_URL = "https://opendoc.aqara.com/en/docs/developmanual/authManagement/aqaraauthMode.html"
-REPO_README_URL = "https://github.com/your-github-username/aqara-home-insights#setting-up-your-aqara-developer-project"
+API_DOCS_URL = "https://opendoc.aqara.com/en/docs/developmanual/apiDocument/ResourceManagement.html"
+REPO_README_URL = "https://github.com/your-github-username/aqara-home-insights"

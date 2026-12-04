@@ -67,7 +67,7 @@ async def post_aqara_api(
     key_id: str,
     app_key: str,
     intent: str,
-    data: dict[str, Any],
+    data: Any,
     access_token: str = "",
     timeout_s: float = 12.0,
 ) -> dict[str, Any]:

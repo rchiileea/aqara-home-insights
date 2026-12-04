@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 import logging
 from typing import Any
 
@@ -46,6 +47,11 @@ def _normalize_scalar(val: Any) -> int | float | str | None:
         return int(val) if isinstance(val, bool) else None
     if isinstance(val, (int, float)):
         return val
+    if isinstance(val, (dict, list)):
+        try:
+            return json.dumps(val, ensure_ascii=False)
+        except Exception:
+            return str(val)
     if isinstance(val, str):
         stripped = val.strip()
         if not stripped:
@@ -86,22 +92,23 @@ def _extract_resource_map(item: dict[str, Any]) -> dict[str, Any]:
     return resources
 
 
-def _parse_contact_state(model: str, resources: dict[str, Any], raw: dict[str, Any]) -> str | None:
+def _parse_contact_state(
+    model: str,
+    resources: dict[str, Any],
+    resource_names: dict[str, str],
+    raw: dict[str, Any],
+) -> str | None:
     """Return 'open' or 'closed' if the device is a contact/magnet sensor with state."""
     combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
     is_contact = any(
-        token in combined_text for token in ("magnet", "contact", "door_sensor", "window")
+        token in combined_text
+        for token in ("magnet", "contact", "door_sensor", "window", "mccgq")
     )
     for k, v in resources.items():
-        lk = k.lower()
-        if any(token in lk for token in ("contact", "door", "window", "magnet", "state")):
-            sval = str(v).strip().lower()
-            if sval in ("1", "true", "open", "opened", "on"):
-                return "open"
-            if sval in ("0", "false", "close", "closed", "off"):
-                return "closed"
-    if is_contact:
-        for k, v in resources.items():
+        lk = f"{k} {resource_names.get(k, '')}".lower()
+        if is_contact or any(
+            token in lk for token in ("contact", "door", "window", "magnet", "state", "open")
+        ):
             sval = str(v).strip().lower()
             if sval in ("1", "true", "open", "opened", "on"):
                 return "open"
@@ -110,20 +117,18 @@ def _parse_contact_state(model: str, resources: dict[str, Any], raw: dict[str, A
     return None
 
 
-def _parse_lock_state(model: str, resources: dict[str, Any], raw: dict[str, Any]) -> str | None:
+def _parse_lock_state(
+    model: str,
+    resources: dict[str, Any],
+    resource_names: dict[str, str],
+    raw: dict[str, Any],
+) -> str | None:
     """Return 'locked' or 'unlocked' if the device is a lock with lock state."""
     combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
     is_lock = "lock" in combined_text
     for k, v in resources.items():
-        lk = k.lower()
-        if "lock" in lk or "bolt" in lk or "latch" in lk:
-            sval = str(v).strip().lower()
-            if sval in ("1", "true", "locked", "lock", "on"):
-                return "locked"
-            if sval in ("0", "false", "unlocked", "unlock", "off"):
-                return "unlocked"
-    if is_lock:
-        for k, v in resources.items():
+        lk = f"{k} {resource_names.get(k, '')}".lower()
+        if is_lock or any(token in lk for token in ("lock", "bolt", "latch")):
             sval = str(v).strip().lower()
             if sval in ("1", "true", "locked", "lock", "on"):
                 return "locked"
@@ -132,11 +137,58 @@ def _parse_lock_state(model: str, resources: dict[str, Any], raw: dict[str, Any]
     return None
 
 
-def _find_unlock_resource_id(resources: dict[str, Any]) -> str | None:
-    """Detect a lock/unlock writable resource ID if present on the device."""
+def _parse_power_state(
+    model: str,
+    resources: dict[str, Any],
+    resource_names: dict[str, str],
+    raw: dict[str, Any],
+) -> str | None:
+    """Return 'on' or 'off' for switch/socket/light power resources."""
+    combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
+    is_switch_or_light = any(
+        token in combined_text
+        for token in ("switch", "plug", "outlet", "socket", "light", "bulb", "lamp", "strip")
+    )
+    for k, v in resources.items():
+        lk = f"{k} {resource_names.get(k, '')}".lower()
+        if is_switch_or_light or any(
+            token in lk for token in ("toggle", "switch", "power_state", "on_off", "onoff")
+        ):
+            if any(skip in lk for skip in ("battery", "voltage", "current", "watt", "energy", "consumption")):
+                continue
+            sval = str(v).strip().lower()
+            if sval in ("1", "true", "on", "open"):
+                return "on"
+            if sval in ("0", "false", "off", "close", "closed"):
+                return "off"
+    return None
+
+
+def _parse_color_value(
+    resources: dict[str, Any], resource_names: dict[str, str]
+) -> str | None:
+    """Return color value string/JSON if a color resource exists."""
+    for k, v in resources.items():
+        if v is None:
+            continue
+        lk = f"{k} {resource_names.get(k, '')}".lower()
+        if any(token in lk for token in ("color", "colour", "rgb", "hue", "hsb")):
+            norm = _normalize_scalar(v)
+            if norm is not None:
+                return str(norm)
+    return None
+
+
+def _find_unlock_resource_id(
+    resources: dict[str, Any], resource_names: dict[str, str]
+) -> str | None:
+    """Detect a lock/unlock resource ID if present on the device."""
     for k in resources:
-        lk = k.lower()
-        if any(token in lk for token in ("unlock", "lock_state", "lockstate", "door_lock", "bolt")):
+        lk = f"{k} {resource_names.get(k, '')}".lower()
+        if any(
+            token in lk
+            for token in ("unlock", "lock_state", "lockstate", "door_lock", "bolt")
+        ):
             return k
     return None
 
@@ -162,7 +214,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.refresh_token: str = entry.data.get(CONF_REFRESH_TOKEN, "")
 
     async def async_send_command(
-        self, intent: str, data: dict[str, Any]
+        self, intent: str, data: Any
     ) -> dict[str, Any]:
         """Send a signed command/control call to Aqara Open API."""
         await self._async_refresh_tokens_if_needed()
@@ -172,7 +224,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return res
 
     async def _async_call(
-        self, intent: str, data: dict[str, Any], required: bool = True
+        self, intent: str, data: Any, required: bool = True
     ) -> dict[str, Any] | None:
         """Execute a signed Aqara Open API request and validate response code."""
         try:
@@ -291,38 +343,82 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return []
         return _extract_items(raw.get("result"))
 
+    async def _async_fetch_model_resource_ids(
+        self, model: str
+    ) -> tuple[list[str], dict[str, str]]:
+        """Query resource metadata for a device model via query.resource.info."""
+        if not model or model == "aqara_device":
+            return [], {}
+        raw = await self._async_call(
+            intent="query.resource.info",
+            data={"model": model},
+            required=False,
+        )
+        if not raw:
+            return [], {}
+        res_ids: list[str] = []
+        names: dict[str, str] = {}
+        for item in _extract_items(raw.get("result")):
+            rid = str(item.get("resourceId") or item.get("id") or "").strip()
+            if not rid:
+                continue
+            if rid not in res_ids:
+                res_ids.append(rid)
+            rname = str(
+                item.get("name") or item.get("description") or item.get("enums") or ""
+            ).strip()
+            if rname:
+                names[rid] = rname
+        return res_ids, names
+
     async def _async_fetch_resource_values(
-        self, dids: list[str]
+        self,
+        devices_by_did: dict[str, dict[str, Any]],
+        model_res_ids: dict[str, list[str]],
     ) -> dict[str, dict[str, Any]]:
-        """Attempt to fetch live resource values via query.resource.value in batches."""
-        values_by_did: dict[str, dict[str, Any]] = {d: {} for d in dids}
-        if not dids:
+        """Fetch resource values using Aqara's list-based query.resource.value data payload."""
+        values_by_did: dict[str, dict[str, Any]] = {
+            did: {} for did in devices_by_did
+        }
+        if not devices_by_did:
             return values_by_did
 
-        for idx in range(0, len(dids), 20):
-            batch = dids[idx : idx + 20]
+        resource_entries: list[dict[str, Any]] = []
+        for did, dev in devices_by_did.items():
+            entry: dict[str, Any] = {"subjectId": did}
+            rids = model_res_ids.get(dev.get("model") or "") or []
+            if rids:
+                entry["resourceIds"] = rids
+            resource_entries.append(entry)
+
+        if not resource_entries:
+            return values_by_did
+
+        for idx in range(0, len(resource_entries), 20):
+            batch = resource_entries[idx : idx + 20]
+            if not batch:
+                continue
             raw = await self._async_call(
                 intent="query.resource.value",
-                data={"dids": batch},
+                data=batch,
                 required=False,
             )
             if not raw:
                 continue
-            for entry in _extract_items(raw.get("result")):
-                did = str(entry.get("did") or entry.get("deviceId") or "").strip()
+            for item in _extract_items(raw.get("result")):
+                did = str(
+                    item.get("subjectId") or item.get("did") or item.get("deviceId") or ""
+                ).strip()
                 if not did:
                     continue
-                res_id = str(
-                    entry.get("resourceId")
-                    or entry.get("key")
-                    or entry.get("attr")
-                    or ""
+                rid = str(
+                    item.get("resourceId") or item.get("key") or item.get("attr") or ""
                 ).strip()
-                if res_id:
-                    val = entry.get("value") if "value" in entry else entry.get("val")
-                    values_by_did.setdefault(did, {})[res_id] = val
+                if rid:
+                    val = item.get("value") if "value" in item else item.get("val")
+                    values_by_did.setdefault(did, {})[rid] = val
                 else:
-                    for k, v in _extract_resource_map(entry).items():
+                    for k, v in _extract_resource_map(item).items():
                         values_by_did.setdefault(did, {})[k] = v
 
         return values_by_did
@@ -363,6 +459,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "parent_did": parent_did,
                 "online": online,
                 "resources": res_map,
+                "resource_names": {},
                 "raw": item,
             }
             if not parent_did and not is_sub and did not in gateway_dids:
@@ -384,23 +481,44 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "parent_did": parent_did,
                     "online": bool(sub.get("online", True)),
                     "resources": sub_res,
+                    "resource_names": {},
                     "raw": sub,
                 }
 
+        unique_models = {
+            str(d.get("model") or "").strip()
+            for d in devices_by_did.values()
+            if str(d.get("model") or "").strip()
+        }
+        model_res_ids: dict[str, list[str]] = {}
+        model_res_names: dict[str, dict[str, str]] = {}
+        for mdl in unique_models:
+            rids, rnames = await self._async_fetch_model_resource_ids(mdl)
+            if rids:
+                model_res_ids[mdl] = rids
+            if rnames:
+                model_res_names[mdl] = rnames
+
         fetched_resources = await self._async_fetch_resource_values(
-            list(devices_by_did.keys())
+            devices_by_did, model_res_ids
         )
+
         for did, dev in devices_by_did.items():
+            mdl = str(dev.get("model") or "")
+            rnames = model_res_names.get(mdl, {})
+            dev["resource_names"] = rnames
             merged = dict(dev.get("resources") or {})
             merged.update(fetched_resources.get(did) or {})
             dev["resources"] = merged
-            model = dev["model"]
             raw = dev["raw"]
-            dev["contact_state"] = _parse_contact_state(model, merged, raw)
-            dev["lock_state"] = _parse_lock_state(model, merged, raw)
-            dev["unlock_resource_id"] = _find_unlock_resource_id(merged)
+            dev["contact_state"] = _parse_contact_state(mdl, merged, rnames, raw)
+            dev["lock_state"] = _parse_lock_state(mdl, merged, rnames, raw)
+            dev["power_state"] = _parse_power_state(mdl, merged, rnames, raw)
+            dev["color_value"] = _parse_color_value(merged, rnames)
+            dev["unlock_resource_id"] = _find_unlock_resource_id(merged, rnames)
             dev["supports_unlock"] = bool(
-                dev["unlock_resource_id"] or "lock" in f"{model} {raw.get('deviceName', '')}".lower()
+                dev["unlock_resource_id"]
+                or "lock" in f"{mdl} {raw.get('deviceName', '')}".lower()
             )
 
         devices = list(devices_by_did.values())
