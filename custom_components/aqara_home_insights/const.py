@@ -1,7 +1,7 @@
 """Constants for Aqara Home Insights."""
 
 DOMAIN = "aqara_home_insights"
-VERSION = "0.05"
+VERSION = "0.07"
 
 CONF_APP_ID = "app_id"
 CONF_KEY_ID = "key_id"

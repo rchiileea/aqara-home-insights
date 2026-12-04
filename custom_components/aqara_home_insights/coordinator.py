@@ -1,4 +1,4 @@
-"""Coordinator for polling Aqara positions, gateways, Zigbee devices, and tokens."""
+"""Coordinator for polling Aqara positions, gateways, sub-devices, resources, and tokens."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -40,8 +40,109 @@ def _extract_items(result: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _normalize_scalar(val: Any) -> int | float | str | None:
+    """Convert a resource value into a clean sensor state value."""
+    if val is None or isinstance(val, bool):
+        return int(val) if isinstance(val, bool) else None
+    if isinstance(val, (int, float)):
+        return val
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return None
+        try:
+            if "." in stripped:
+                return float(stripped)
+            return int(stripped)
+        except ValueError:
+            return stripped
+    return None
+
+
+def _extract_resource_map(item: dict[str, Any]) -> dict[str, Any]:
+    """Extract key/value resource or attribute entries from a device dict."""
+    resources: dict[str, Any] = {}
+    for container_key in ("resourceList", "resources", "attributes", "attrs", "props"):
+        container = item.get(container_key)
+        if isinstance(container, list):
+            for entry in container:
+                if not isinstance(entry, dict):
+                    continue
+                res_id = str(
+                    entry.get("resourceId")
+                    or entry.get("key")
+                    or entry.get("attr")
+                    or entry.get("name")
+                    or ""
+                ).strip()
+                if not res_id:
+                    continue
+                val = entry.get("value") if "value" in entry else entry.get("val")
+                resources[res_id] = val
+        elif isinstance(container, dict):
+            for k, v in container.items():
+                if k:
+                    resources[str(k)] = v
+    return resources
+
+
+def _parse_contact_state(model: str, resources: dict[str, Any], raw: dict[str, Any]) -> str | None:
+    """Return 'open' or 'closed' if the device is a contact/magnet sensor with state."""
+    combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
+    is_contact = any(
+        token in combined_text for token in ("magnet", "contact", "door_sensor", "window")
+    )
+    for k, v in resources.items():
+        lk = k.lower()
+        if any(token in lk for token in ("contact", "door", "window", "magnet", "state")):
+            sval = str(v).strip().lower()
+            if sval in ("1", "true", "open", "opened", "on"):
+                return "open"
+            if sval in ("0", "false", "close", "closed", "off"):
+                return "closed"
+    if is_contact:
+        for k, v in resources.items():
+            sval = str(v).strip().lower()
+            if sval in ("1", "true", "open", "opened", "on"):
+                return "open"
+            if sval in ("0", "false", "close", "closed", "off"):
+                return "closed"
+    return None
+
+
+def _parse_lock_state(model: str, resources: dict[str, Any], raw: dict[str, Any]) -> str | None:
+    """Return 'locked' or 'unlocked' if the device is a lock with lock state."""
+    combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
+    is_lock = "lock" in combined_text
+    for k, v in resources.items():
+        lk = k.lower()
+        if "lock" in lk or "bolt" in lk or "latch" in lk:
+            sval = str(v).strip().lower()
+            if sval in ("1", "true", "locked", "lock", "on"):
+                return "locked"
+            if sval in ("0", "false", "unlocked", "unlock", "off"):
+                return "unlocked"
+    if is_lock:
+        for k, v in resources.items():
+            sval = str(v).strip().lower()
+            if sval in ("1", "true", "locked", "lock", "on"):
+                return "locked"
+            if sval in ("0", "false", "unlocked", "unlock", "off"):
+                return "unlocked"
+    return None
+
+
+def _find_unlock_resource_id(resources: dict[str, Any]) -> str | None:
+    """Detect a lock/unlock writable resource ID if present on the device."""
+    for k in resources:
+        lk = k.lower()
+        if any(token in lk for token in ("unlock", "lock_state", "lockstate", "door_lock", "bolt")):
+            return k
+    return None
+
+
 class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Fetch Aqara positions, gateways, and sub-devices using documented Open API intents."""
+    """Fetch Aqara positions, gateways, sub-devices, and resource readings."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize coordinator."""
@@ -59,6 +160,16 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.app_key = entry.data[CONF_APP_KEY]
         self.access_token: str = entry.data.get(CONF_ACCESS_TOKEN, "")
         self.refresh_token: str = entry.data.get(CONF_REFRESH_TOKEN, "")
+
+    async def async_send_command(
+        self, intent: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Send a signed command/control call to Aqara Open API."""
+        await self._async_refresh_tokens_if_needed()
+        res = await self._async_call(intent=intent, data=data, required=False)
+        if res is None:
+            raise RuntimeError(f"Aqara intent {intent} failed; check Home Assistant logs")
+        return res
 
     async def _async_call(
         self, intent: str, data: dict[str, Any], required: bool = True
@@ -180,8 +291,44 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return []
         return _extract_items(raw.get("result"))
 
+    async def _async_fetch_resource_values(
+        self, dids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Attempt to fetch live resource values via query.resource.value in batches."""
+        values_by_did: dict[str, dict[str, Any]] = {d: {} for d in dids}
+        if not dids:
+            return values_by_did
+
+        for idx in range(0, len(dids), 20):
+            batch = dids[idx : idx + 20]
+            raw = await self._async_call(
+                intent="query.resource.value",
+                data={"dids": batch},
+                required=False,
+            )
+            if not raw:
+                continue
+            for entry in _extract_items(raw.get("result")):
+                did = str(entry.get("did") or entry.get("deviceId") or "").strip()
+                if not did:
+                    continue
+                res_id = str(
+                    entry.get("resourceId")
+                    or entry.get("key")
+                    or entry.get("attr")
+                    or ""
+                ).strip()
+                if res_id:
+                    val = entry.get("value") if "value" in entry else entry.get("val")
+                    values_by_did.setdefault(did, {})[res_id] = val
+                else:
+                    for k, v in _extract_resource_map(entry).items():
+                        values_by_did.setdefault(did, {})[k] = v
+
+        return values_by_did
+
     async def _async_update_data(self) -> dict[str, Any]:
-        """Query Aqara Open API for positions, gateways, and bound sub-devices."""
+        """Query Aqara Open API for positions, gateways, sub-devices, and resources."""
         await self._async_refresh_tokens_if_needed()
 
         positions = await self._async_fetch_positions()
@@ -207,6 +354,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name = str(item.get("deviceName") or item.get("name") or did)
             is_sub = bool(item.get("isSubDevice", False))
             online = bool(item.get("online", True))
+            res_map = _extract_resource_map(item)
 
             devices_by_did[did] = {
                 "did": did,
@@ -214,6 +362,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "model": model,
                 "parent_did": parent_did,
                 "online": online,
+                "resources": res_map,
                 "raw": item,
             }
             if not parent_did and not is_sub and did not in gateway_dids:
@@ -227,20 +376,43 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 parent_did = str(
                     sub.get("parentDid") or sub.get("gatewayDid") or gw_did
                 ).strip()
+                sub_res = _extract_resource_map(sub)
                 devices_by_did[sub_did] = {
                     "did": sub_did,
                     "name": str(sub.get("deviceName") or sub.get("name") or sub_did),
                     "model": str(sub.get("model") or "aqara_subdevice"),
                     "parent_did": parent_did,
                     "online": bool(sub.get("online", True)),
+                    "resources": sub_res,
                     "raw": sub,
                 }
 
+        fetched_resources = await self._async_fetch_resource_values(
+            list(devices_by_did.keys())
+        )
+        for did, dev in devices_by_did.items():
+            merged = dict(dev.get("resources") or {})
+            merged.update(fetched_resources.get(did) or {})
+            dev["resources"] = merged
+            model = dev["model"]
+            raw = dev["raw"]
+            dev["contact_state"] = _parse_contact_state(model, merged, raw)
+            dev["lock_state"] = _parse_lock_state(model, merged, raw)
+            dev["unlock_resource_id"] = _find_unlock_resource_id(merged)
+            dev["supports_unlock"] = bool(
+                dev["unlock_resource_id"] or "lock" in f"{model} {raw.get('deviceName', '')}".lower()
+            )
+
         devices = list(devices_by_did.values())
+        online_count = sum(1 for d in devices if d.get("online", True))
+        offline_count = len(devices) - online_count
+
         return {
             "positions": positions,
             "position_count": len(positions),
             "devices": devices,
             "device_count": len(devices),
+            "online_device_count": online_count,
+            "offline_device_count": offline_count,
             "zigbee_child_count": sum(1 for d in devices if d.get("parent_did")),
         }
