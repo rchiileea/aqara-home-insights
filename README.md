@@ -1,6 +1,9 @@
-# Aqara Home Insights (v0.04)
+# Aqara Home Insights (v0.05)
 
-Pulls hubs, bound Zigbee child devices, and device resources from the **Aqara Open API** into Home Assistant using a built-in **verification-code token exchange** (`config.auth.getAuthCode` and `config.auth.getToken`) plus automatic `config.auth.refreshToken` renewal.
+Pulls positions (homes/rooms), gateways/hubs, bound Zigbee child devices, and device attributes from the **Aqara Open API** into Home Assistant using:
+- Two-step verification-code authentication (`config.auth.getAuthCode` and `config.auth.getToken`)
+- Automatic token renewal (`config.auth.refreshToken`)
+- Documented Open API discovery intents (`query.position.info`, `query.device.info`, and `query.device.subInfo`)
 
 ## Setting Up Your Aqara Developer Project
 

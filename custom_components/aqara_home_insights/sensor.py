@@ -22,12 +22,39 @@ async def async_setup_entry(
     """Set up Aqara Home Insights sensors."""
     coordinator: AqaraHomeCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[SensorEntity] = [
+        AqaraPositionsSensor(coordinator, entry),
         AqaraTotalDevicesSensor(coordinator, entry),
         AqaraZigbeeChildDevicesSensor(coordinator, entry),
     ]
     for dev in (coordinator.data or {}).get("devices", []):
         entities.append(AqaraDeviceStatusSensor(coordinator, entry, dev))
     async_add_entities(entities)
+
+
+class AqaraPositionsSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity):
+    """Total Aqara positions (homes/spaces) discovered."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Positions"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_icon = "mdi:home-group"
+
+    def __init__(self, coordinator: AqaraHomeCoordinator, entry: ConfigEntry) -> None:
+        """Initialize sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_positions"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Aqara",
+            model="Open API Hub",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def native_value(self) -> int:
+        """Return position count."""
+        return (self.coordinator.data or {}).get("position_count", 0)
 
 
 class AqaraTotalDevicesSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity):

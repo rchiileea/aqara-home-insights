@@ -82,7 +82,11 @@ async def post_aqara_api(
         ) as resp:
             if resp.status >= 500:
                 raise ConnectionError(f"Aqara API HTTP {resp.status}")
-            return await resp.json()
+            body = await resp.json(content_type=None)
+            if isinstance(body, dict) and resp.status >= 400 and "code" not in body:
+                body["code"] = resp.status
+                body.setdefault("message", f"HTTP {resp.status}")
+            return body
 
 
 class AqaraHomeInsightsConfigFlow(ConfigFlow, domain=DOMAIN):
