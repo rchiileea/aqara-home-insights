@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -24,10 +25,17 @@ async def async_setup_entry(
 ) -> None:
     """Set up Aqara Home Insights buttons for supported locks."""
     coordinator: AqaraHomeCoordinator = hass.data[DOMAIN][entry.entry_id]
+    dev_reg = dr.async_get(hass)
     entities: list[ButtonEntity] = []
     for dev in (coordinator.data or {}).get("devices", []):
         if dev.get("supports_unlock"):
-            entities.append(AqaraUnlockButton(coordinator, entry, dev))
+            via_reg_id = None
+            p_did = dev.get("parent_did")
+            if p_did:
+                parent_entry = dev_reg.async_get_device(identifiers={(DOMAIN, p_did)})
+                if parent_entry:
+                    via_reg_id = parent_entry.id
+            entities.append(AqaraUnlockButton(coordinator, entry, dev, via_reg_id))
     async_add_entities(entities)
 
 
@@ -43,18 +51,18 @@ class AqaraUnlockButton(CoordinatorEntity[AqaraHomeCoordinator], ButtonEntity):
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize unlock button."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_unlock_button"
-        via_device_id = (DOMAIN, device["parent_did"]) if device.get("parent_did") else None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, self._did)},
             name=device["name"],
             manufacturer="Aqara",
             model=device["model"],
-            via_device_id=via_device_id,
+            via_device_id=via_reg_id,
         )
 
     def _current_device(self) -> dict[str, Any]:

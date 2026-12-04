@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -58,6 +59,44 @@ def _resource_meta(key: str, val: Any) -> tuple[str, str | None, SensorStateClas
     return "mdi:information-outline", None, None
 
 
+def _register_parent_devices(
+    hass: HomeAssistant, entry: ConfigEntry, devices: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Ensure parent gateways are registered and map parent_did -> HA device registry ID."""
+    dev_reg = dr.async_get(hass)
+    parent_reg_ids: dict[str, str] = {}
+    devices_by_did = {d["did"]: d for d in devices if d.get("did")}
+
+    for dev in devices:
+        if dev.get("parent_did"):
+            continue
+        did = dev["did"]
+        entry_obj = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, did)},
+            name=dev["name"],
+            manufacturer="Aqara",
+            model=dev["model"],
+        )
+        parent_reg_ids[did] = entry_obj.id
+
+    for dev in devices:
+        p_did = dev.get("parent_did")
+        if not p_did or p_did in parent_reg_ids:
+            continue
+        p_dev = devices_by_did.get(p_did)
+        entry_obj = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            identifiers={(DOMAIN, p_did)},
+            name=p_dev["name"] if p_dev else f"Aqara Hub ({p_did})",
+            manufacturer="Aqara",
+            model=p_dev["model"] if p_dev else "Aqara Gateway",
+        )
+        parent_reg_ids[p_did] = entry_obj.id
+
+    return parent_reg_ids
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -65,6 +104,9 @@ async def async_setup_entry(
 ) -> None:
     """Set up Aqara Home Insights sensors."""
     coordinator: AqaraHomeCoordinator = hass.data[DOMAIN][entry.entry_id]
+    devices = (coordinator.data or {}).get("devices", [])
+    parent_reg_ids = _register_parent_devices(hass, entry, devices)
+
     entities: list[SensorEntity] = [
         AqaraPositionsSensor(coordinator, entry),
         AqaraTotalDevicesSensor(coordinator, entry),
@@ -73,22 +115,23 @@ async def async_setup_entry(
         AqaraZigbeeChildDevicesSensor(coordinator, entry),
     ]
 
-    for dev in (coordinator.data or {}).get("devices", []):
-        entities.append(AqaraDeviceStatusSensor(coordinator, entry, dev))
-        entities.append(AqaraDeviceModelSensor(coordinator, entry, dev))
-        entities.append(AqaraDeviceParentSensor(coordinator, entry, dev))
+    for dev in devices:
+        via_reg_id = parent_reg_ids.get(dev.get("parent_did") or "")
+        entities.append(AqaraDeviceStatusSensor(coordinator, entry, dev, via_reg_id))
+        entities.append(AqaraDeviceModelSensor(coordinator, entry, dev, via_reg_id))
+        entities.append(AqaraDeviceParentSensor(coordinator, entry, dev, via_reg_id))
         if dev.get("contact_state") is not None:
-            entities.append(AqaraContactStateSensor(coordinator, entry, dev))
+            entities.append(AqaraContactStateSensor(coordinator, entry, dev, via_reg_id))
         if dev.get("lock_state") is not None:
-            entities.append(AqaraLockStateSensor(coordinator, entry, dev))
+            entities.append(AqaraLockStateSensor(coordinator, entry, dev, via_reg_id))
         if dev.get("power_state") is not None:
-            entities.append(AqaraPowerStateSensor(coordinator, entry, dev))
+            entities.append(AqaraPowerStateSensor(coordinator, entry, dev, via_reg_id))
         if dev.get("color_value") is not None:
-            entities.append(AqaraColorSensor(coordinator, entry, dev))
+            entities.append(AqaraColorSensor(coordinator, entry, dev, via_reg_id))
         for res_key, res_val in (dev.get("resources") or {}).items():
             if _normalize_scalar(res_val) is not None:
                 entities.append(
-                    AqaraDeviceResourceSensor(coordinator, entry, dev, res_key)
+                    AqaraDeviceResourceSensor(coordinator, entry, dev, res_key, via_reg_id)
                 )
 
     async_add_entities(entities)
@@ -105,15 +148,14 @@ def _hub_device_info(entry: ConfigEntry) -> DeviceInfo:
     )
 
 
-def _device_info(dev: dict[str, Any]) -> DeviceInfo:
+def _device_info(dev: dict[str, Any], via_reg_id: str | None = None) -> DeviceInfo:
     """DeviceInfo for an individual Aqara hub or child device."""
-    via_device_id = (DOMAIN, dev["parent_did"]) if dev.get("parent_did") else None
     return DeviceInfo(
         identifiers={(DOMAIN, dev["did"])},
         name=dev["name"],
         manufacturer="Aqara",
         model=dev["model"],
-        via_device_id=via_device_id,
+        via_device_id=via_reg_id,
     )
 
 
@@ -232,13 +274,14 @@ class AqaraDeviceStatusSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnt
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_name = "Status"
         self._attr_unique_id = f"{self._did}_status"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     def _current_device(self) -> dict[str, Any]:
         """Return latest dict for this device."""
@@ -282,12 +325,13 @@ class AqaraContactStateSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnt
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_contact_state"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str | None:
@@ -310,12 +354,13 @@ class AqaraLockStateSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_lock_state"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str | None:
@@ -338,12 +383,13 @@ class AqaraPowerStateSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntit
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_power_state"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str | None:
@@ -366,12 +412,13 @@ class AqaraColorSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEntity):
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_color"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str | None:
@@ -394,12 +441,13 @@ class AqaraDeviceModelSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnti
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_model"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str | None:
@@ -422,12 +470,13 @@ class AqaraDeviceParentSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnt
         coordinator: AqaraHomeCoordinator,
         entry: ConfigEntry,
         device: dict[str, Any],
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize sensor."""
         super().__init__(coordinator)
         self._did = device["did"]
         self._attr_unique_id = f"{self._did}_parent_hub"
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     @property
     def native_value(self) -> str:
@@ -449,6 +498,7 @@ class AqaraDeviceResourceSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorE
         entry: ConfigEntry,
         device: dict[str, Any],
         resource_key: str,
+        via_reg_id: str | None = None,
     ) -> None:
         """Initialize resource sensor."""
         super().__init__(coordinator)
@@ -464,7 +514,7 @@ class AqaraDeviceResourceSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorE
         self._attr_icon = icon
         self._attr_native_unit_of_measurement = unit
         self._attr_state_class = state_class
-        self._attr_device_info = _device_info(device)
+        self._attr_device_info = _device_info(device, via_reg_id)
 
     def _current_value(self) -> Any:
         """Return latest normalized value for this resource."""

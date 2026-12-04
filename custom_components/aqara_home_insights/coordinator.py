@@ -125,7 +125,7 @@ def _parse_lock_state(
 ) -> str | None:
     """Return 'locked' or 'unlocked' if the device is a lock with lock state."""
     combined_text = f"{model} {raw.get('deviceName', '')} {raw.get('name', '')}".lower()
-    is_lock = "lock" in combined_text
+    is_lock = "lock" in combined_text or "4447_8195" in combined_text
     for k, v in resources.items():
         lk = f"{k} {resource_names.get(k, '')}".lower()
         if is_lock or any(token in lk for token in ("lock", "bolt", "latch")):
@@ -154,7 +154,10 @@ def _parse_power_state(
         if is_switch_or_light or any(
             token in lk for token in ("toggle", "switch", "power_state", "on_off", "onoff")
         ):
-            if any(skip in lk for skip in ("battery", "voltage", "current", "watt", "energy", "consumption")):
+            if any(
+                skip in lk
+                for skip in ("battery", "voltage", "current", "watt", "energy", "consumption")
+            ):
                 continue
             sval = str(v).strip().lower()
             if sval in ("1", "true", "on", "open"):
@@ -376,7 +379,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         devices_by_did: dict[str, dict[str, Any]],
         model_res_ids: dict[str, list[str]],
     ) -> dict[str, dict[str, Any]]:
-        """Fetch resource values using Aqara's list-based query.resource.value data payload."""
+        """Fetch resource values using documented {"resources": [{"subjectId": did, "resourceIds": [...]}]} payload."""
         values_by_did: dict[str, dict[str, Any]] = {
             did: {} for did in devices_by_did
         }
@@ -385,14 +388,10 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         resource_entries: list[dict[str, Any]] = []
         for did, dev in devices_by_did.items():
-            entry: dict[str, Any] = {"subjectId": did}
             rids = model_res_ids.get(dev.get("model") or "") or []
-            if rids:
-                entry["resourceIds"] = rids
-            resource_entries.append(entry)
-
-        if not resource_entries:
-            return values_by_did
+            if not rids:
+                continue
+            resource_entries.append({"subjectId": did, "resourceIds": rids})
 
         for idx in range(0, len(resource_entries), 20):
             batch = resource_entries[idx : idx + 20]
@@ -400,7 +399,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             raw = await self._async_call(
                 intent="query.resource.value",
-                data=batch,
+                data={"resources": batch},
                 required=False,
             )
             if not raw:
@@ -422,6 +421,55 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         values_by_did.setdefault(did, {})[k] = v
 
         return values_by_did
+
+    async def _async_fetch_spec_traits(
+        self, devices_by_did: dict[str, dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
+        """Query spec traits for Matter/spec models when resourceIds are empty."""
+        spec_values: dict[str, dict[str, Any]] = {}
+        for did, dev in devices_by_did.items():
+            if dev.get("resources"):
+                continue
+            mdl = str(dev.get("model") or "")
+            if not mdl.startswith("aqara.matter."):
+                continue
+            cfg_raw = await self._async_call(
+                intent="spec.query.specdevice.config",
+                data={"did": did},
+                required=False,
+            )
+            if not cfg_raw:
+                continue
+            traits_to_query: list[dict[str, Any]] = []
+            for item in _extract_items(cfg_raw.get("result")):
+                ep = item.get("endpointId")
+                fn = item.get("functionCode")
+                tc = item.get("traitCode")
+                if ep is not None and fn and tc:
+                    traits_to_query.append(
+                        {
+                            "deviceId": did,
+                            "endpointId": ep,
+                            "functionCode": fn,
+                            "traitCode": tc,
+                        }
+                    )
+            if not traits_to_query:
+                continue
+            trait_raw = await self._async_call(
+                intent="spec.query.trait",
+                data={"traits": traits_to_query},
+                required=False,
+            )
+            if not trait_raw:
+                continue
+            for item in _extract_items(trait_raw.get("result")):
+                tc = str(item.get("traitCode") or "").strip()
+                ep = str(item.get("endpointId") or "").strip()
+                key = f"{tc}_{ep}" if ep else tc
+                if key:
+                    spec_values.setdefault(did, {})[key] = item.get("value")
+        return spec_values
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Query Aqara Open API for positions, gateways, sub-devices, and resources."""
@@ -502,6 +550,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         fetched_resources = await self._async_fetch_resource_values(
             devices_by_did, model_res_ids
         )
+        spec_traits = await self._async_fetch_spec_traits(devices_by_did)
 
         for did, dev in devices_by_did.items():
             mdl = str(dev.get("model") or "")
@@ -509,6 +558,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             dev["resource_names"] = rnames
             merged = dict(dev.get("resources") or {})
             merged.update(fetched_resources.get(did) or {})
+            merged.update(spec_traits.get(did) or {})
             dev["resources"] = merged
             raw = dev["raw"]
             dev["contact_state"] = _parse_contact_state(mdl, merged, rnames, raw)
@@ -519,6 +569,7 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             dev["supports_unlock"] = bool(
                 dev["unlock_resource_id"]
                 or "lock" in f"{mdl} {raw.get('deviceName', '')}".lower()
+                or "4447_8195" in mdl
             )
 
         devices = list(devices_by_did.values())
