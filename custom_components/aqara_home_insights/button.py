@@ -23,7 +23,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Set up Aqara Home Insights buttons for supported locks."""
+    """Set up Aqara Home Insights buttons only for verified lock devices."""
     coordinator: AqaraHomeCoordinator = hass.data[DOMAIN][entry.entry_id]
     dev_reg = dr.async_get(hass)
     entities: list[ButtonEntity] = []
@@ -75,7 +75,9 @@ class AqaraUnlockButton(CoordinatorEntity[AqaraHomeCoordinator], ButtonEntity):
     async def async_press(self) -> None:
         """Send write.resource.device using Aqara's documented list payload."""
         dev = self._current_device()
-        res_id = dev.get("unlock_resource_id") or "unlock"
+        res_id = dev.get("unlock_resource_id")
+        if not res_id:
+            raise RuntimeError("No unlock resource ID reported by Aqara Open API for this lock")
         payload = [
             {
                 "subjectId": self._did,

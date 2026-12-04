@@ -302,6 +302,8 @@ class AqaraDeviceStatusSensor(CoordinatorEntity[AqaraHomeCoordinator], SensorEnt
         return {
             "did": self._did,
             "model": dev.get("model"),
+            "device_type": dev.get("device_type"),
+            "capabilities": dev.get("capabilities", []),
             "parent_did": dev.get("parent_did"),
             "contact_state": dev.get("contact_state"),
             "lock_state": dev.get("lock_state"),
