@@ -1,14 +1,18 @@
 """Constants for Aqara Home Insights."""
 
 DOMAIN = "aqara_home_insights"
-VERSION = "0.02"
+VERSION = "0.03"
 
 CONF_APP_ID = "app_id"
 CONF_KEY_ID = "key_id"
 CONF_APP_KEY = "app_key"
 CONF_REGION = "region"
+CONF_ACCOUNT = "account"
+CONF_AUTH_CODE = "auth_code"
+CONF_OPEN_ID = "open_id"
 CONF_ACCESS_TOKEN = "access_token"
 CONF_REFRESH_TOKEN = "refresh_token"
+CONF_EXPIRES_IN = "expires_in"
 
 DEFAULT_SCAN_INTERVAL = 120
 

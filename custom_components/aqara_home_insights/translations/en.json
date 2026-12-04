@@ -2,21 +2,32 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect Aqara Developer Project (v0.02)",
-        "description": "Need setup steps? See the [Aqara Developer Portal]({portal_url}), [Open API Docs]({docs_url}), or [Setup Guide]({readme_url}).\n\nCreate a project in Aqara Developer Console to get your **App ID**, **Key ID**, and **App Key**, and pick the region matching your Aqara Home app account.",
+        "title": "Connect Aqara Developer Project (v0.03)",
+        "description": "Need setup steps? See the [Aqara Developer Portal]({portal_url}), [Open API Docs]({docs_url}), or [Setup Guide]({readme_url}).\n\nEnter your **App ID**, **Key ID**, **App Key**, and **Aqara Account** (email or phone) to send a verification code, or paste an existing **Access Token** to connect right away.",
         "data": {
           "region": "Aqara API Region",
           "app_id": "App ID",
           "key_id": "Key ID",
           "app_key": "App Key",
-          "access_token": "Access Token (optional if using auth code)",
+          "account": "Aqara Account (Email or Phone)",
+          "access_token": "Access Token (optional if requesting code)",
           "refresh_token": "Refresh Token (optional)"
+        }
+      },
+      "auth_code": {
+        "title": "Enter Aqara Verification Code",
+        "description": "A verification code was sent to **{account}** (valid for 10 minutes). Enter it below to exchange for your Aqara access and refresh tokens.",
+        "data": {
+          "auth_code": "Verification Code"
         }
       }
     },
     "error": {
       "missing_credentials": "Enter App ID, Key ID, and App Key from your Aqara developer project.",
-      "cannot_connect": "Could not reach or authenticate with the selected Aqara API endpoint. Check your region, credentials/token, and network."
+      "missing_account_or_token": "Enter your Aqara account email/phone to request a code, or enter an Access Token.",
+      "auth_code_failed": "Failed to send verification code. Check your account, region, and project permissions.",
+      "token_failed": "Failed to exchange verification code for token. Check the code and try again.",
+      "cannot_connect": "Could not reach the selected Aqara API endpoint. Check your region and network."
     },
     "abort": {
       "already_configured": "This Aqara developer project/region is already configured."
