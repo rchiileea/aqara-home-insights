@@ -1,22 +1,23 @@
-"""Coordinator for polling Aqara hubs, Zigbee devices, and states."""
+"""Coordinator for polling Aqara hubs, Zigbee devices, and refreshing tokens."""
 from __future__ import annotations
 
 from datetime import timedelta
 import logging
 from typing import Any
 
-import aiohttp
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .config_flow import _build_aqara_headers
+from .config_flow import post_aqara_api
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_APP_ID,
     CONF_APP_KEY,
+    CONF_EXPIRES_IN,
     CONF_KEY_ID,
+    CONF_OPEN_ID,
+    CONF_REFRESH_TOKEN,
     CONF_REGION,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -43,35 +44,77 @@ class AqaraHomeCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.app_id = entry.data[CONF_APP_ID]
         self.key_id = entry.data[CONF_KEY_ID]
         self.app_key = entry.data[CONF_APP_KEY]
-        self.access_token = entry.data.get(CONF_ACCESS_TOKEN, "")
+        self.access_token: str = entry.data.get(CONF_ACCESS_TOKEN, "")
+        self.refresh_token: str = entry.data.get(CONF_REFRESH_TOKEN, "")
+
+    async def _async_refresh_tokens_if_needed(self) -> None:
+        """Refresh access token via config.auth.refreshToken when refresh token exists."""
+        if not self.refresh_token:
+            return
+        try:
+            raw = await post_aqara_api(
+                endpoint=self.endpoint,
+                app_id=self.app_id,
+                key_id=self.key_id,
+                app_key=self.app_key,
+                intent="config.auth.refreshToken",
+                data={"refreshToken": self.refresh_token},
+                access_token=self.access_token,
+            )
+        except Exception as err:
+            _LOGGER.debug("Aqara token refresh request skipped/failed: %s", err)
+            return
+
+        if str(raw.get("code")) == "0":
+            res = raw.get("result") or {}
+            new_access = str(res.get("accessToken") or "").strip()
+            new_refresh = str(res.get("refreshToken") or self.refresh_token).strip()
+            new_expires = res.get("expiresIn", self.entry.data.get(CONF_EXPIRES_IN))
+            if new_access:
+                self.access_token = new_access
+                self.refresh_token = new_refresh
+                self.hass.config_entries.async_update_entry(
+                    self.entry,
+                    data={
+                        **self.entry.data,
+                        CONF_ACCESS_TOKEN: new_access,
+                        CONF_REFRESH_TOKEN: new_refresh,
+                        CONF_EXPIRES_IN: new_expires,
+                    },
+                )
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Query Aqara Open API for devices and resources."""
-        headers = _build_aqara_headers(
-            self.app_id,
-            self.key_id,
-            self.app_key,
-            self.access_token,
-        )
-        payload = {
-            "intent": "query.device.list",
-            "data": {},
-        }
+        await self._async_refresh_tokens_if_needed()
+
+        req_data: dict[str, Any] = {}
+        if self.entry.data.get(CONF_OPEN_ID):
+            req_data["openId"] = self.entry.data[CONF_OPEN_ID]
+
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-                async with session.post(f"{self.endpoint}/v3.0/open/api", headers=headers, json=payload) as resp:
-                    if resp.status != 200:
-                        raise UpdateFailed(f"Aqara API returned HTTP {resp.status}")
-                    raw = await resp.json()
-        except UpdateFailed:
-            raise
+            raw = await post_aqara_api(
+                endpoint=self.endpoint,
+                app_id=self.app_id,
+                key_id=self.key_id,
+                app_key=self.app_key,
+                intent="query.device.list",
+                data=req_data,
+                access_token=self.access_token,
+                timeout_s=15.0,
+            )
         except Exception as err:
             raise UpdateFailed(f"Failed to query Aqara API: {err}") from err
 
+        if str(raw.get("code")) not in ("0", ""):
+            raise UpdateFailed(f"Aqara API error {raw.get('code')}: {raw.get('message')}")
+
         result = raw.get("result") or {}
-        items = result.get("data") if isinstance(result, dict) else []
-        if not isinstance(items, list):
-            items = []
+        items = (
+            result.get("data")
+            if isinstance(result, dict) and isinstance(result.get("data"), list)
+            else result if isinstance(result, list)
+            else []
+        )
 
         devices: list[dict[str, Any]] = []
         for item in items:
